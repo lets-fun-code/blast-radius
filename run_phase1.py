@@ -8,7 +8,7 @@ def main():
     ap.add_argument("path", help="folder containing Python code to scan")
     args = ap.parse_args()
 
-    functions, calls, n_files = scan_project(args.path)
+    functions, calls, _imports, n_files = scan_project(args.path)
 
     print(f"Scanned {n_files} files\n")
 
