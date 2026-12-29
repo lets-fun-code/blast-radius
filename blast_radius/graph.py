@@ -1,5 +1,3 @@
-"""Resolve call sites to real functions and build the call graph."""
-
 from collections import defaultdict
 
 from .parser import FunctionDef
@@ -7,10 +5,10 @@ from .parser import FunctionDef
 
 class CallGraph:
     def __init__(self):
-        self.nodes = {}                    # qualname -> FunctionDef
-        self.callees = defaultdict(set)    # A -> {functions A calls}
-        self.callers = defaultdict(set)    # B -> {functions that call B}
-        self.unresolved = []               # calls we could not match
+        self.nodes = {}
+        self.callees = defaultdict(set)
+        self.callers = defaultdict(set)
+        self.unresolved = []
 
     def add_node(self, qualname, file, line):
         if qualname not in self.nodes:
@@ -26,21 +24,18 @@ class CallGraph:
 
 
 class Resolver:
-    """Turns raw call text like 'calculate_tax' into 'billing.tax.calculate_tax'."""
-
     def __init__(self, functions, imports):
         self.known = {f.qualname for f in functions}
-        self.aliases = defaultdict(dict)   # module -> {alias: target}
+        self.aliases = defaultdict(dict)
         for imp in imports:
             self.aliases[imp.module][imp.alias] = imp.target
 
     def _lookup(self, name, depth=0):
-        """Find a real function for a dotted name, following re-exports."""
         if name in self.known:
             return name
-        if name + ".__init__" in self.known:      # calling a class -> its __init__
+        if name + ".__init__" in self.known:
             return name + ".__init__"
-        if depth >= 5:                            # guard against import loops
+        if depth >= 5:
             return None
         module, _, short = name.rpartition(".")
         target = self.aliases.get(module, {}).get(short)
@@ -52,7 +47,6 @@ class Resolver:
         callee, module = call.callee, call.module
         head, _, rest = callee.partition(".")
 
-        # 1. self.method() / cls.method(): look in the enclosing class(es)
         if head in ("self", "cls") and rest:
             parts = call.caller.split(".")
             module_len = len(module.split("."))
@@ -62,12 +56,10 @@ class Resolver:
                     return hit
             return None
 
-        # 2. defined (or imported by name) in the same module
         hit = self._lookup(f"{module}.{callee}")
         if hit:
             return hit
 
-        # 3. accessed through an imported name, e.g. tax.get_rate()
         local = self.aliases.get(module, {})
         if head in local:
             full = local[head] + ("." + rest if rest else "")
@@ -79,7 +71,7 @@ class Resolver:
 def build_graph(functions, calls, imports):
     graph = CallGraph()
     for f in functions:
-        graph.add_node(f.qualname, f.file, f.line)
+        graph.nodes.setdefault(f.qualname, f)
 
     resolver = Resolver(functions, imports)
     for c in calls:
@@ -87,6 +79,6 @@ def build_graph(functions, calls, imports):
         if target is None:
             graph.unresolved.append(c)
             continue
-        graph.add_node(c.caller, c.file, c.line)   # adds "<module>" pseudo-nodes
+        graph.add_node(c.caller, c.file, c.line)
         graph.add_edge(c.caller, target)
     return graph

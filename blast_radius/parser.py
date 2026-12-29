@@ -1,5 +1,3 @@
-"""Parser: extract function definitions, call sites and imports from Python files."""
-
 import ast
 from dataclasses import dataclass
 from pathlib import Path
@@ -9,31 +7,32 @@ SKIP_DIRS = {".git", ".venv", "venv", "__pycache__", "node_modules", "build", "d
 
 @dataclass
 class FunctionDef:
-    qualname: str   # e.g. "billing.tax.get_rate" or "pkg.mod.MyClass.method"
-    file: str       # path relative to the scanned root
+    qualname: str
+    file: str
     line: int
+    start_line: int = 0
+    end_line: int = 0
 
 
 @dataclass
 class CallSite:
-    caller: str     # qualname of the function containing the call
-    callee: str     # raw text of what was called, e.g. "get_rate" or "tax.get_rate"
+    caller: str
+    callee: str
     file: str
     line: int
-    module: str     # module the call lives in, e.g. "orders"
+    module: str
 
 
 @dataclass
 class ImportRecord:
-    module: str     # module that contains the import statement
-    alias: str      # the name it creates in that module
-    target: str     # the fully qualified thing it points to
+    module: str
+    alias: str
+    target: str
     file: str
     line: int
 
 
 def _dotted_name(node):
-    """Turn an AST expression like a.b.c into the string 'a.b.c' (or None)."""
     if isinstance(node, ast.Name):
         return node.id
     if isinstance(node, ast.Attribute):
@@ -43,28 +42,27 @@ def _dotted_name(node):
 
 
 class FileAnalyzer(ast.NodeVisitor):
-    """Walks one file's syntax tree and records functions, calls and imports."""
-
     def __init__(self, module_name, rel_path, is_package):
         self.module = module_name
         self.file = rel_path
-        self.is_package = is_package   # True for __init__.py files
+        self.is_package = is_package
         self.scope = []
         self.func_stack = []
         self.functions = []
         self.calls = []
         self.imports = []
 
-    # ---- classes
     def visit_ClassDef(self, node):
         self.scope.append(node.name)
         self.generic_visit(node)
         self.scope.pop()
 
-    # ---- functions and methods
     def visit_FunctionDef(self, node):
         qualname = ".".join([self.module] + self.scope + [node.name])
-        self.functions.append(FunctionDef(qualname, self.file, node.lineno))
+        start = min([node.lineno] + [d.lineno for d in node.decorator_list])
+        self.functions.append(
+            FunctionDef(qualname, self.file, node.lineno, start, node.end_lineno)
+        )
 
         self.scope.append(node.name)
         self.func_stack.append(qualname)
@@ -74,7 +72,6 @@ class FileAnalyzer(ast.NodeVisitor):
 
     visit_AsyncFunctionDef = visit_FunctionDef
 
-    # ---- calls
     def visit_Call(self, node):
         callee = _dotted_name(node.func)
         if callee:
@@ -85,23 +82,20 @@ class FileAnalyzer(ast.NodeVisitor):
             )
         self.generic_visit(node)
 
-    # ---- imports
     def _add_import(self, alias, target, line):
         self.imports.append(ImportRecord(self.module, alias, target, self.file, line))
 
     def visit_Import(self, node):
         for a in node.names:
-            if a.asname:                       # import a.b as x  -> x = a.b
+            if a.asname:
                 self._add_import(a.asname, a.name, node.lineno)
-            else:                              # import a.b       -> binds "a"
+            else:
                 top = a.name.split(".")[0]
                 self._add_import(top, top, node.lineno)
 
     def _from_base(self, node):
-        """Absolute module that a 'from X import ...' refers to."""
         if node.level == 0:
             return node.module or ""
-        # relative import: from . / from .. / from .x import ...
         package = self.module if self.is_package else self.module.rpartition(".")[0]
         parts = package.split(".") if package else []
         drop = node.level - 1
@@ -126,7 +120,6 @@ class FileAnalyzer(ast.NodeVisitor):
 
 
 def _module_name(path, root):
-    """billing/tax.py -> 'billing.tax'; pkg/__init__.py -> 'pkg'."""
     parts = list(path.relative_to(root).with_suffix("").parts)
     if parts and parts[-1] == "__init__":
         parts.pop()
@@ -134,10 +127,6 @@ def _module_name(path, root):
 
 
 def scan_project(root):
-    """Scan every .py file under root.
-
-    Returns (functions, calls, imports, files_scanned).
-    """
     root = Path(root).resolve()
     functions, calls, imports = [], [], []
     files_scanned = 0
