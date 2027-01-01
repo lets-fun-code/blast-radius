@@ -1,6 +1,8 @@
+import ast
 import re
 import subprocess
 from collections import defaultdict
+from pathlib import Path
 
 HUNK = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
 
@@ -42,7 +44,32 @@ def parse_diff(text):
     return changes
 
 
-def map_changes_to_functions(graph, changes):
+def ignorable_lines(source):
+    skip = set()
+    for number, text in enumerate(source.splitlines(), start=1):
+        stripped = text.strip()
+        if not stripped or stripped.startswith("#"):
+            skip.add(number)
+
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return skip
+
+    holders = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+    for node in ast.walk(tree):
+        if not isinstance(node, holders) or not node.body:
+            continue
+        first = node.body[0]
+        is_string = (isinstance(first, ast.Expr)
+                     and isinstance(first.value, ast.Constant)
+                     and isinstance(first.value.value, str))
+        if is_string:
+            skip.update(range(first.lineno, first.end_lineno + 1))
+    return skip
+
+
+def map_changes_to_functions(graph, changes, root=None):
     by_file = defaultdict(list)
     for node in graph.nodes.values():
         if node.end_line:
@@ -50,14 +77,27 @@ def map_changes_to_functions(graph, changes):
 
     changed = set()
     module_level = defaultdict(list)
+    skipped = 0
+
     for file, lines in changes.items():
         if not file.endswith(".py"):
             continue
+
+        skip = set()
+        if root is not None:
+            on_disk = Path(root) / file
+            if on_disk.exists():
+                skip = ignorable_lines(on_disk.read_text(encoding="utf-8", errors="replace"))
+
         funcs = by_file.get(file, [])
         for ln in sorted(set(lines)):
+            if ln in skip:
+                skipped += 1
+                continue
             hits = [f.qualname for f in funcs if f.start_line <= ln <= f.end_line]
             if hits:
                 changed.update(hits)
             else:
                 module_level[file].append(ln)
-    return changed, dict(module_level)
+
+    return changed, dict(module_level), skipped

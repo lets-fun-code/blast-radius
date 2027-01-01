@@ -1,6 +1,9 @@
-from collections import defaultdict
+import builtins
+from collections import Counter, defaultdict
 
 from .parser import FunctionDef
+
+BUILTIN_NAMES = set(dir(builtins))
 
 
 class CallGraph:
@@ -9,6 +12,7 @@ class CallGraph:
         self.callees = defaultdict(set)
         self.callers = defaultdict(set)
         self.unresolved = []
+        self.unresolved_kinds = Counter()
 
     def add_node(self, qualname, file, line):
         if qualname not in self.nodes:
@@ -26,6 +30,7 @@ class CallGraph:
 class Resolver:
     def __init__(self, functions, imports):
         self.known = {f.qualname for f in functions}
+        self.tops = {q.split(".")[0] for q in self.known}
         self.aliases = defaultdict(dict)
         for imp in imports:
             self.aliases[imp.module][imp.alias] = imp.target
@@ -67,6 +72,16 @@ class Resolver:
 
         return None
 
+    def classify(self, call):
+        head = call.callee.split(".")[0]
+        local = self.aliases.get(call.module, {})
+        if head in local:
+            top = local[head].split(".")[0]
+            return "unknown" if top in self.tops else "external"
+        if head in BUILTIN_NAMES:
+            return "builtin"
+        return "unknown"
+
 
 def build_graph(functions, calls, imports):
     graph = CallGraph()
@@ -78,6 +93,7 @@ def build_graph(functions, calls, imports):
         target = resolver.resolve(c)
         if target is None:
             graph.unresolved.append(c)
+            graph.unresolved_kinds[resolver.classify(c)] += 1
             continue
         graph.add_node(c.caller, c.file, c.line)
         graph.add_edge(c.caller, target)
